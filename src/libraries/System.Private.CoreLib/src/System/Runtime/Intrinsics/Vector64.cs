@@ -3990,9 +3990,9 @@ namespace System.Runtime.Intrinsics
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static T Sum<T>(Vector64<T> vector)
         {
-            T sum = default!;
+            T sum = vector.GetElementUnsafe(0);
 
-            for (int index = 0; index < Vector64<T>.Count; index++)
+            for (int index = 1; index < Vector64<T>.Count; index++)
             {
                 sum = Scalar<T>.Add(sum, vector.GetElementUnsafe(index));
             }
