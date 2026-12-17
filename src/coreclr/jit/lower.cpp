@@ -8927,29 +8927,58 @@ void Lowering::LowerShift(GenTreeOp* shift)
     ContainCheckShiftRotate(shift);
 
 #ifdef TARGET_ARM64
-    // Try to recognize ubfiz/sbfiz idiom in LSH(CAST(X), CNS) tree
-    if (m_compiler->opts.OptimizationEnabled() && shift->OperIs(GT_LSH) && shift->gtGetOp1()->OperIs(GT_CAST) &&
-        shift->gtGetOp2()->IsCnsIntOrI() && !shift->isContained())
+    // Try to recognize ubfiz/sbfiz idiom in LSH(CAST(X), CNS) or LSH(AND(X, lowMask), CNS) trees
+    if (m_compiler->opts.OptimizationEnabled() && shift->OperIs(GT_LSH) && shift->gtGetOp2()->IsCnsIntOrI() &&
+        !shift->isContained() && varTypeIsIntegral(shift))
     {
-        GenTreeIntCon* cns  = shift->gtGetOp2()->AsIntCon();
-        GenTreeCast*   cast = shift->gtGetOp1()->AsCast();
+        GenTreeIntCon* cns     = shift->gtGetOp2()->AsIntCon();
+        unsigned       dstBits = genTypeSize(shift) * BITS_PER_BYTE;
 
-        if (!cast->isContained() && !cast->IsRegOptional() && !cast->gtOverflow() &&
-            // Smaller CastOp is most likely an IND(X) node which is lowered to a zero-extend load
-            cast->CastOp()->TypeIs(TYP_LONG, TYP_INT))
+        if ((cns->IconValue() > 0) && (cns->IconValue() < dstBits))
         {
-            // Cast is either "TYP_LONG <- TYP_INT" or "TYP_INT <- %SMALL_INT% <- TYP_INT" (signed or unsigned)
-            unsigned dstBits = genTypeSize(cast) * BITS_PER_BYTE;
-            unsigned srcBits = varTypeIsSmall(cast->CastToType()) ? genTypeSize(cast->CastToType()) * BITS_PER_BYTE
-                                                                  : genTypeSize(cast->CastOp()) * BITS_PER_BYTE;
-
-            // It has to be an upcast and CNS must be in [1..srcBits) range
-            if ((srcBits < dstBits) && (cns->IconValue() > 0) && (cns->IconValue() < srcBits))
+            if (shift->gtGetOp1()->OperIs(GT_CAST))
             {
-                JITDUMP("Recognized ubfix/sbfix pattern in LSH(CAST, CNS). Changing op to GT_BFIZ");
-                shift->ChangeOper(GT_BFIZ);
-                cast->CastOp()->ClearContained(); // Uncontain any memory operands.
-                MakeSrcContained(shift, cast);
+                GenTreeCast* cast = shift->gtGetOp1()->AsCast();
+
+                if (!cast->isContained() && !cast->IsRegOptional() && !cast->gtOverflow() &&
+                    !cast->CastOp()->isContained() &&
+                    // Smaller CastOp is most likely an IND(X) node which is lowered to a zero-extend load
+                    cast->CastOp()->TypeIs(TYP_LONG, TYP_INT))
+                {
+                    // Cast is either "TYP_LONG <- TYP_INT" or "TYP_INT <- %SMALL_INT% <- TYP_INT" (signed or unsigned)
+                    unsigned srcBits = varTypeIsSmall(cast->CastToType())
+                                           ? genTypeSize(cast->CastToType()) * BITS_PER_BYTE
+                                           : genTypeSize(cast->CastOp()) * BITS_PER_BYTE;
+
+                    if (srcBits < dstBits)
+                    {
+                        JITDUMP("Recognized ubfiz/sbfiz pattern in LSH(CAST, CNS). Changing op to GT_BFIZ");
+                        shift->ChangeOper(GT_BFIZ);
+                        cast->CastOp()->ClearRegOptional();
+                        MakeSrcContained(shift, cast);
+                    }
+                }
+            }
+            else if (shift->gtGetOp1()->OperIs(GT_AND))
+            {
+                GenTreeOp* andNode = shift->gtGetOp1()->AsOp();
+                GenTree*   andSrc  = andNode->gtGetOp1();
+                GenTree*   andCns  = andNode->gtGetOp2();
+
+                if (!andNode->isContained() && ((andNode->gtFlags & GTF_SET_FLAGS) == 0) && !andSrc->isContained() &&
+                    !andSrc->IsCnsIntOrI() && andCns->IsIntegralConst() && andCns->isContained() &&
+                    IsInvariantInRange(andNode, shift))
+                {
+                    uint64_t dstMask = (dstBits == 32) ? UINT32_MAX : UINT64_MAX;
+                    uint64_t mask    = static_cast<uint64_t>(andCns->AsIntConCommon()->IntegralValue()) & dstMask;
+
+                    if ((mask != 0) && ((mask & (mask + 1)) == 0) && (mask != dstMask))
+                    {
+                        JITDUMP("Recognized ubfiz pattern in LSH(AND, CNS). Changing op to GT_BFIZ");
+                        shift->ChangeOper(GT_BFIZ);
+                        MakeSrcContained(shift, andNode);
+                    }
+                }
             }
         }
     }

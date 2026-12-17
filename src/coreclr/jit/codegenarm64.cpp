@@ -5390,18 +5390,37 @@ void CodeGen::genCodeForBfiz(GenTreeOp* tree)
 {
     assert(tree->OperIs(GT_BFIZ));
 
-    emitAttr     size       = emitActualTypeSize(tree);
-    unsigned     shiftBy    = (unsigned)tree->gtGetOp2()->AsIntCon()->IconValue();
-    unsigned     shiftByImm = shiftBy & (emitter::getBitWidth(size) - 1);
-    GenTreeCast* cast       = tree->gtGetOp1()->AsCast();
-    GenTree*     castOp     = cast->CastOp();
+    emitAttr size       = emitActualTypeSize(tree);
+    unsigned bitWidth   = emitter::getBitWidth(size);
+    unsigned shiftBy    = (unsigned)tree->gtGetOp2()->AsIntCon()->IconValue();
+    unsigned shiftByImm = shiftBy & (bitWidth - 1);
+    GenTree* op1        = tree->gtGetOp1();
+    GenTree* src;
+    unsigned srcBits;
+    bool     isUnsigned;
 
-    genConsumeRegs(castOp);
-    unsigned   srcBits    = varTypeIsSmall(cast->CastToType()) ? genTypeSize(cast->CastToType()) * BITS_PER_BYTE
-                                                               : genTypeSize(castOp) * BITS_PER_BYTE;
-    const bool isUnsigned = cast->IsUnsigned() || varTypeIsUnsigned(cast->CastToType());
-    GetEmitter()->emitIns_R_R_I_I(isUnsigned ? INS_ubfiz : INS_sbfiz, size, tree->GetRegNum(), castOp->GetRegNum(),
-                                  (int)shiftByImm, (int)srcBits);
+    if (op1->OperIs(GT_CAST))
+    {
+        GenTreeCast* cast = op1->AsCast();
+        src               = cast->CastOp();
+        srcBits           = varTypeIsSmall(cast->CastToType()) ? genTypeSize(cast->CastToType()) * BITS_PER_BYTE
+                                                               : genTypeSize(src) * BITS_PER_BYTE;
+        isUnsigned        = cast->IsUnsigned() || varTypeIsUnsigned(cast->CastToType());
+    }
+    else
+    {
+        assert(op1->OperIs(GT_AND));
+        src              = op1->gtGetOp1();
+        uint64_t dstMask = (bitWidth == 32) ? UINT32_MAX : UINT64_MAX;
+        uint64_t mask    = static_cast<uint64_t>(op1->gtGetOp2()->AsIntConCommon()->IntegralValue()) & dstMask;
+        srcBits          = static_cast<unsigned>(BitOperations::PopCount(mask));
+        isUnsigned       = true;
+    }
+
+    genConsumeRegs(src);
+    unsigned width = min(srcBits, bitWidth - shiftByImm);
+    GetEmitter()->emitIns_R_R_I_I(isUnsigned ? INS_ubfiz : INS_sbfiz, size, tree->GetRegNum(), src->GetRegNum(),
+                                  (int)shiftByImm, (int)width);
 
     genProduceReg(tree);
 }
