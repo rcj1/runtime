@@ -2338,6 +2338,26 @@ void CodeGen::genCodeForBinary(GenTreeOp* tree)
         emit->emitIns_Add_Add_Tls_Reloc(attr, targetReg, op1->GetRegNum(), op2->AsIntCon()->IconValue());
         return;
     }
+    else if (tree->OperIs(GT_ADD, GT_SUB) && op2->isContainedIntOrIImmed())
+    {
+        ssize_t  immVal = op2->AsIntCon()->IconValue();
+        emitAttr attr   = emitActualTypeSize(tree);
+        if (!emitter::emitIns_valid_imm_for_add(immVal, EA_SIZE(attr)))
+        {
+            assert(varTypeIsIntegral(tree) && !tree->gtOverflow());
+            size_t uabs = unsigned_abs(immVal);
+            assert((uabs <= 0xFFFFFF) && ((uabs & 0xFFF) != 0) && ((uabs & 0xFFF000) != 0));
+
+            bool        isSub = (oper == GT_SUB) ^ (immVal < 0);
+            instruction ins1  = isSub ? INS_sub : INS_add;
+            instruction ins2  = ((tree->gtFlags & GTF_SET_FLAGS) != 0) ? (isSub ? INS_subs : INS_adds) : ins1;
+
+            emit->emitIns_R_R_I(ins1, attr, targetReg, op1->GetRegNum(), static_cast<ssize_t>(uabs & 0xFFF000));
+            emit->emitIns_R_R_I(ins2, attr, targetReg, targetReg, static_cast<ssize_t>(uabs & 0xFFF));
+            genProduceReg(tree);
+            return;
+        }
+    }
 
     instruction ins = genGetInsForOper(tree->OperGet(), targetType);
 

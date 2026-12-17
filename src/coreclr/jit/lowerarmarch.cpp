@@ -96,7 +96,16 @@ bool Lowering::IsContainableImmed(GenTree* parentNode, GenTree* childNode) const
             case GT_ADD:
             case GT_SUB:
 #ifdef TARGET_ARM64
-                return emitter::emitIns_valid_imm_for_add(immVal, size);
+                if (emitter::emitIns_valid_imm_for_add(immVal, size))
+                {
+                    return true;
+                }
+                if (m_compiler->opts.OptimizationEnabled() && varTypeIsIntegral(parentNode) &&
+                    !parentNode->gtOverflow() && ((parentNode->gtFlags & GTF_SET_FLAGS) == 0))
+                {
+                    return (unsigned_abs(immVal) <= 0xFFFFFF) && !emitter::emitIns_valid_imm_for_mov(immVal, size);
+                }
+                return false;
             case GT_CMPXCHG:
             case GT_LOCKADD:
             case GT_XORR:
