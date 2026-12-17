@@ -6117,11 +6117,19 @@ struct GenTreeBfm : public GenTreeOp
 {
     unsigned gtOffset;
     unsigned gtWidth;
+    bool     gtSigned;
 
-    GenTreeBfm(genTreeOps oper, var_types type, GenTree* base, GenTree* src, unsigned offset, unsigned width)
+    GenTreeBfm(genTreeOps oper,
+               var_types  type,
+               GenTree*   base,
+               GenTree*   src,
+               unsigned   offset,
+               unsigned   width,
+               bool       isSigned = false)
         : GenTreeOp(oper, type, base, src)
         , gtOffset(offset)
         , gtWidth(width)
+        , gtSigned(isSigned)
     {
         assert(oper == GT_BFX);
         assert(src == nullptr);
@@ -6131,9 +6139,15 @@ struct GenTreeBfm : public GenTreeOp
     {
         return gtOffset;
     }
+
     unsigned GetWidth() const
     {
         return gtWidth;
+    }
+
+    bool IsSigned() const
+    {
+        return gtSigned;
     }
     unsigned GetMask() const
     {

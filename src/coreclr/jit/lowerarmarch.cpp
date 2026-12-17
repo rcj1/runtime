@@ -846,6 +846,63 @@ void Lowering::LowerCast(GenTree* tree)
 
     assert(!varTypeIsSmall(srcType));
 
+#ifdef TARGET_ARM64
+    // Lower narrowing signed casts of right shifts, e.g. (sbyte)(x >> k), to sbfx.
+    if (m_compiler->opts.OptimizationEnabled() && !tree->gtOverflow() && op1->OperIs(GT_RSH, GT_RSZ) &&
+        !op1->isContained() && ((op1->gtFlags & GTF_SET_FLAGS) == 0) && varTypeIsIntegral(srcType))
+    {
+        unsigned width = 0;
+        if (dstType == TYP_BYTE)
+        {
+            width = 8;
+        }
+        else if (dstType == TYP_SHORT)
+        {
+            width = 16;
+        }
+        else if ((srcType == TYP_LONG) && (dstType == TYP_INT) && tree->TypeIs(TYP_LONG))
+        {
+            width = 32;
+        }
+
+        if (width != 0)
+        {
+            GenTree* shiftVar   = op1->gtGetOp1();
+            GenTree* shiftConst = op1->gtGetOp2();
+
+            if (shiftConst->IsIntegralConst() && !shiftVar->isContained() && !shiftVar->IsCnsIntOrI())
+            {
+                unsigned srcBitWidth = genTypeSize(srcType) * BITS_PER_BYTE;
+                unsigned offset =
+                    static_cast<unsigned>(shiftConst->AsIntConCommon()->IntegralValue()) & (srcBitWidth - 1);
+
+                if ((offset > 0) && ((offset + width) <= srcBitWidth))
+                {
+                    GenTreeBfm* bfm = m_compiler->gtNewBfxNode(genActualType(tree->TypeGet()), shiftVar, offset, width,
+                                                               /* isSigned */ true);
+
+                    BlockRange().InsertBefore(tree, bfm);
+
+                    LIR::Use use;
+                    if (BlockRange().TryGetUse(tree, &use))
+                    {
+                        use.ReplaceWith(bfm);
+                    }
+                    else
+                    {
+                        bfm->SetUnusedValue();
+                    }
+
+                    BlockRange().Remove(shiftConst);
+                    BlockRange().Remove(op1);
+                    BlockRange().Remove(tree);
+                    return;
+                }
+            }
+        }
+    }
+#endif
+
     // Now determine if we have operands that should be contained.
     ContainCheckCast(tree->AsCast());
 }

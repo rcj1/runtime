@@ -3354,7 +3354,7 @@ public:
     GenTreeQmark* gtNewQmarkNode(var_types type, GenTree* cond, GenTreeColon* colon);
 
 #if defined(TARGET_ARM64)
-    GenTreeBfm* gtNewBfxNode(var_types type, GenTree* base, unsigned offset, unsigned width);
+    GenTreeBfm* gtNewBfxNode(var_types type, GenTree* base, unsigned offset, unsigned width, bool isSigned = false);
 #endif
 
     GenTree* gtNewLargeOperNode(genTreeOps oper,

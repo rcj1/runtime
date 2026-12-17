@@ -5417,9 +5417,9 @@ void CodeGen::genCodeForBfx(GenTreeBfm* tree)
 {
     assert(tree->OperIs(GT_BFX));
 
-    emitAttr size = emitActualTypeSize(tree);
-
-    GenTree* src = tree->gtGetOp1();
+    GenTree* src  = tree->gtGetOp1();
+    emitAttr size = ((emitActualTypeSize(tree) == EA_8BYTE) || (emitActualTypeSize(src) == EA_8BYTE)) ? EA_8BYTE
+                                                                                                      : EA_4BYTE;
 
     const unsigned bitWidth = emitter::getBitWidth(size);
     const unsigned lsb      = tree->GetOffset();
@@ -5432,7 +5432,8 @@ void CodeGen::genCodeForBfx(GenTreeBfm* tree)
 
     genConsumeRegs(src);
 
-    GetEmitter()->emitIns_R_R_I_I(INS_ubfx, size, tree->GetRegNum(), src->GetRegNum(), (int)lsb, (int)width);
+    instruction ins = tree->IsSigned() ? INS_sbfx : INS_ubfx;
+    GetEmitter()->emitIns_R_R_I_I(ins, size, tree->GetRegNum(), src->GetRegNum(), (int)lsb, (int)width);
 
     genProduceReg(tree);
 }
