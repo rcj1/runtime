@@ -567,7 +567,7 @@ GenTree* Lowering::LowerNode(GenTree* node)
 #else
             ContainCheckShiftRotate(node->AsOp());
 #endif
-            break;
+            return next;
         }
 
         case GT_STORE_BLK:
@@ -8953,6 +8953,48 @@ void Lowering::LowerShift(GenTreeOp* shift)
             }
         }
     }
+    // Try to recognize ubfx idiom in RSZ(LSH(X, c1), c2) tree where c2 >= c1
+    if (m_compiler->opts.OptimizationEnabled() && shift->OperIs(GT_RSZ) && shift->gtGetOp1()->OperIs(GT_LSH) &&
+        shift->gtGetOp2()->IsIntegralConst() && !shift->isContained() && varTypeIsIntegral(shift))
+    {
+        GenTreeOp* lsh      = shift->gtGetOp1()->AsOp();
+        GenTree*   lshSrc   = lsh->gtGetOp1();
+        GenTree*   lshConst = lsh->gtGetOp2();
+
+        if (!lsh->isContained() && ((lsh->gtFlags & GTF_SET_FLAGS) == 0) && !lshSrc->isContained() &&
+            !lshSrc->IsCnsIntOrI() && lshConst->IsIntegralConst())
+        {
+            var_types ty       = genActualType(shift->TypeGet());
+            unsigned  bitWidth = genTypeSize(ty) * BITS_PER_BYTE;
+            unsigned  c1       = static_cast<unsigned>(lshConst->AsIntConCommon()->IntegralValue()) & (bitWidth - 1);
+            unsigned  c2 = static_cast<unsigned>(shift->gtGetOp2()->AsIntConCommon()->IntegralValue()) & (bitWidth - 1);
+
+            if ((c1 > 0) && (c2 >= c1) && (c2 < bitWidth))
+            {
+                unsigned    offset = c2 - c1;
+                unsigned    width  = bitWidth - c2;
+                GenTreeBfm* bfm    = m_compiler->gtNewBfxNode(ty, lshSrc, offset, width);
+
+                BlockRange().InsertBefore(shift, bfm);
+
+                LIR::Use use;
+                if (BlockRange().TryGetUse(shift, &use))
+                {
+                    use.ReplaceWith(bfm);
+                }
+                else
+                {
+                    bfm->SetUnusedValue();
+                }
+
+                BlockRange().Remove(lshConst);
+                BlockRange().Remove(lsh);
+                BlockRange().Remove(shift->gtGetOp2());
+                BlockRange().Remove(shift);
+                return;
+            }
+        }
+    }
 #endif
 
 #ifdef TARGET_RISCV64
@@ -12912,7 +12954,7 @@ bool Lowering::TryLowerAndRshToBFX(GenTreeOp* tree, GenTree** next)
         return false;
     }
 
-    if ((width == 8) || (width == 16) || ((bitWidth == 64) && (width == 32)))
+    if ((offset == 0) && ((width == 8) || (width == 16) || ((bitWidth == 64) && (width == 32))))
     {
         return false;
     }

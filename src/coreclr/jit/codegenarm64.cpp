@@ -5417,9 +5417,8 @@ void CodeGen::genCodeForBfx(GenTreeBfm* tree)
 {
     assert(tree->OperIs(GT_BFX));
 
-    emitAttr size = emitActualTypeSize(tree);
-
-    GenTree* src = tree->gtGetOp1();
+    GenTree* src  = tree->gtGetOp1();
+    emitAttr size = emitActualTypeSize(src);
 
     const unsigned bitWidth = emitter::getBitWidth(size);
     const unsigned lsb      = tree->GetOffset();
