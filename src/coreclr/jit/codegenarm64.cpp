@@ -2254,6 +2254,12 @@ void CodeGen::genCodeForBinary(GenTreeOp* tree)
                     break;
                 }
 
+                case GT_AND_NOT:
+                {
+                    ins = INS_bics;
+                    break;
+                }
+
                 default:
                 {
                     noway_assert(!"Unexpected BinaryOp with GTF_SET_FLAGS set");
@@ -3012,8 +3018,10 @@ void CodeGen::genCodeForNegNot(GenTreeOp* tree)
             case GT_LSH:
             case GT_RSH:
             case GT_RSZ:
+            case GT_ROR:
             {
                 assert(ins == INS_neg || ins == INS_negs || ins == INS_mvn);
+                assert((oper != GT_ROR) || (ins == INS_mvn));
                 assert(operand->gtGetOp2()->IsCnsIntOrI());
                 assert(operand->gtGetOp2()->isContained());
 
@@ -4159,6 +4167,8 @@ void CodeGen::genCodeForCompare(GenTreeOp* tree)
                 case GT_LSH:
                 case GT_RSH:
                 case GT_RSZ:
+                case GT_ROR:
+                    assert((oper != GT_ROR) || (ins == INS_tst));
                     assert(op2->gtGetOp2()->IsCnsIntOrI());
                     assert(op2->gtGetOp2()->isContained());
 
@@ -5500,6 +5510,9 @@ insOpts CodeGen::ShiftOpToInsOpts(genTreeOps shiftOp)
 
         case GT_RSZ:
             return INS_OPTS_LSR;
+
+        case GT_ROR:
+            return INS_OPTS_ROR;
 
         default:
             NO_WAY("expected a shift-op");

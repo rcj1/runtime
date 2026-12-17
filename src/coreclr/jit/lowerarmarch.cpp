@@ -282,7 +282,7 @@ bool Lowering::IsContainableUnaryOrBinaryOp(GenTree* parentNode, GenTree* childN
             return false;
         }
 
-        if (parentNode->OperIs(GT_ADD, GT_SUB, GT_AND, GT_NEG))
+        if (parentNode->OperIs(GT_ADD, GT_SUB, GT_AND, GT_AND_NOT, GT_NEG, GT_CMP, GT_TEST))
         {
             // These operations can still report flags
 
@@ -299,7 +299,7 @@ bool Lowering::IsContainableUnaryOrBinaryOp(GenTree* parentNode, GenTree* childN
             return false;
         }
 
-        if (parentNode->OperIs(GT_CMP, GT_OR, GT_XOR) || parentNode->OperIsCompare())
+        if (parentNode->OperIs(GT_OR, GT_XOR, GT_NOT, GT_OR_NOT, GT_XOR_NOT) || parentNode->OperIsCompare())
         {
             if (IsInvariantInRange(childNode, parentNode))
             {
@@ -308,16 +308,6 @@ bool Lowering::IsContainableUnaryOrBinaryOp(GenTree* parentNode, GenTree* childN
             }
         }
 
-        if (parentNode->OperIs(GT_NOT, GT_AND_NOT, GT_OR_NOT, GT_XOR_NOT))
-        {
-            if (IsInvariantInRange(childNode, parentNode))
-            {
-                assert(shiftAmountNode->isContained());
-                return true;
-            }
-        }
-
-        // TODO: Handle CMN, NEG/NEGS, BIC/BICS, EON, MVN, ORN, TST
         return false;
     }
 
@@ -343,49 +333,40 @@ bool Lowering::IsContainableUnaryOrBinaryOp(GenTree* parentNode, GenTree* childN
         assert((wrapAmount == 32) || (wrapAmount == 64));
 
         // Rotation is circular, so normalize to [0, wrapAmount - 1]
-        ssize_t rotateAmount = rotateAmountNode->AsIntCon()->IconValue() % wrapAmount;
-        assert((rotateAmount >= 0) && (rotateAmount <= (wrapAmount - 1)));
-
-        if (childNode->OperIs(GT_ROL))
+        ssize_t rotateAmount = static_cast<ssize_t>(static_cast<size_t>(rotateAmountNode->AsIntCon()->IconValue()) &
+                                                    static_cast<size_t>(wrapAmount - 1));
+        if (rotateAmount == 0)
         {
-            // The actual instructions only encode rotate right but
-            // since rotating left by 1 is equivalen to rotating
-            // right by (rotateAmount - 1), we can fix things here.
-
-            childNode->SetOper(GT_ROR);
-            rotateAmount = wrapAmount - rotateAmount;
-        }
-
-        rotateAmountNode->AsIntCon()->SetIconValue(rotateAmount);
-        assert(childNode->OperIs(GT_ROR));
-
-        if (parentNode->OperIs(GT_AND))
-        {
-            // These operations can still report flags
-
-            if (IsInvariantInRange(childNode, parentNode))
-            {
-                assert(rotateAmountNode->isContained());
-                return true;
-            }
-        }
-
-        if ((parentNode->gtFlags & GTF_SET_FLAGS) != 0)
-        {
-            // Cannot contain if the parent operation needs to set flags
             return false;
         }
 
-        if (parentNode->OperIs(GT_OR, GT_XOR))
+        bool canContain = false;
+        if (parentNode->OperIs(GT_AND, GT_AND_NOT, GT_TEST_EQ, GT_TEST_NE, GT_TEST))
         {
-            if (IsInvariantInRange(childNode, parentNode))
-            {
-                assert(rotateAmountNode->isContained());
-                return true;
-            }
+            // These operations can still report flags
+            canContain = true;
+        }
+        else if ((parentNode->gtFlags & GTF_SET_FLAGS) == 0)
+        {
+            canContain = parentNode->OperIs(GT_OR, GT_XOR, GT_NOT, GT_OR_NOT, GT_XOR_NOT);
         }
 
-        // TODO: Handle BIC/BICS, EON, MVN, ORN, TST
+        if (canContain && IsInvariantInRange(childNode, parentNode))
+        {
+            if (childNode->OperIs(GT_ROL))
+            {
+                // The actual instructions only encode rotate right, so convert
+                // rotate left by k into rotate right by (wrapAmount - k).
+                childNode->SetOper(GT_ROR);
+                rotateAmount = wrapAmount - rotateAmount;
+            }
+
+            rotateAmountNode->AsIntCon()->SetIconValue(rotateAmount);
+            assert(childNode->OperIs(GT_ROR));
+            assert(rotateAmountNode->isContained());
+            return true;
+        }
+
         return false;
     }
 
@@ -3370,7 +3351,7 @@ void Lowering::ContainCheckCompare(GenTreeOp* cmp)
     }
 
 #ifdef TARGET_ARM64
-    if (m_compiler->opts.OptimizationEnabled() && (cmp->OperIsCompare() || cmp->OperIs(GT_CMP)))
+    if (m_compiler->opts.OptimizationEnabled() && (cmp->OperIsCompare() || cmp->OperIs(GT_CMP, GT_TEST)))
     {
         auto forceCastOpInRegister = [](GenTree* op) {
             // If the compare contains a cast, make sure that cast node definitely does not become
@@ -3504,12 +3485,13 @@ void Lowering::ContainCheckNeg(GenTreeOp* neg)
     if (!varTypeIsIntegral(neg))
         return;
 
-    if ((neg->gtFlags & GTF_SET_FLAGS))
-        return;
-
     GenTree* childNode = neg->gtGetOp1();
     if (childNode->OperIs(GT_MUL))
     {
+        // mneg cannot set flags
+        if ((neg->gtFlags & GTF_SET_FLAGS) != 0)
+            return;
+
         // Find - (a * b)
         if (childNode->gtGetOp1()->isContained() || childNode->gtGetOp2()->isContained())
             return;
@@ -3553,7 +3535,7 @@ void Lowering::ContainCheckNot(GenTreeOp* notOp)
         return;
 
     GenTree* childNode = notOp->gtGetOp1();
-    if (m_compiler->opts.OptimizationEnabled() && childNode->OperIs(GT_LSH, GT_RSH, GT_RSZ) &&
+    if (m_compiler->opts.OptimizationEnabled() && childNode->OperIs(GT_LSH, GT_RSH, GT_RSZ, GT_ROL, GT_ROR) &&
         IsContainableUnaryOrBinaryOp(notOp, childNode))
     {
         MakeSrcContained(notOp, childNode);
