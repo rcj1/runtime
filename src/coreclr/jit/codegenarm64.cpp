@@ -2326,6 +2326,22 @@ void CodeGen::genCodeForBinary(GenTreeOp* tree)
         genProduceReg(tree);
         return;
     }
+    else if ((oper == GT_MUL) && op2->isContained())
+    {
+        assert(varTypeIsIntegral(tree) && !tree->gtOverflow() && ((tree->gtFlags & GTF_SET_FLAGS) == 0) &&
+               op2->IsCnsIntOrI());
+
+        emitAttr attr = emitActualTypeSize(tree);
+        ssize_t  val  = op2->AsIntCon()->IconValue();
+        uint64_t pow2 = (EA_SIZE(attr) == EA_8BYTE) ? (1ULL - static_cast<uint64_t>(val))
+                                                    : static_cast<uint32_t>(1U - static_cast<uint32_t>(val));
+        assert((pow2 >= 4) && isPow2(pow2));
+
+        regNumber op1Reg = op1->GetRegNum();
+        emit->emitIns_R_R_R_I(INS_sub, attr, targetReg, op1Reg, op1Reg, genLog2(pow2), INS_OPTS_LSL);
+        genProduceReg(tree);
+        return;
+    }
     else if (m_compiler->IsTargetAbi(CORINFO_NATIVEAOT_ABI) && TargetOS::IsWindows &&
              op2->IsIconHandle(GTF_ICON_SECREL_OFFSET))
     {

@@ -97,6 +97,16 @@ bool Lowering::IsContainableImmed(GenTree* parentNode, GenTree* childNode) const
             case GT_SUB:
 #ifdef TARGET_ARM64
                 return emitter::emitIns_valid_imm_for_add(immVal, size);
+            case GT_MUL:
+                if (m_compiler->opts.OptimizationEnabled() && varTypeIsIntegral(parentNode) &&
+                    !parentNode->gtOverflow() && ((parentNode->gtFlags & GTF_SET_FLAGS) == 0))
+                {
+                    uint64_t pow2 = (EA_SIZE(emitActualTypeSize(parentNode)) == EA_8BYTE)
+                                        ? (1ULL - static_cast<uint64_t>(immVal))
+                                        : static_cast<uint32_t>(1U - static_cast<uint32_t>(immVal));
+                    return (pow2 >= 4) && isPow2(pow2);
+                }
+                return false;
             case GT_CMPXCHG:
             case GT_LOCKADD:
             case GT_XORR:
@@ -1330,7 +1340,7 @@ bool Lowering::TryLowerAddForPossibleContainment(GenTreeOp* node, GenTree** next
     }
 
     if (mul->OperIs(GT_MUL) && !(mul->gtFlags & GTF_SET_FLAGS) && varTypeIsIntegral(mul) && !mul->gtOverflow() &&
-        !mul->isContained() && !c->isContained())
+        !mul->isContained() && !c->isContained() && !mul->gtGetOp1()->isContained() && !mul->gtGetOp2()->isContained())
     {
         GenTree* a = mul->gtGetOp1();
         GenTree* b = mul->gtGetOp2();
