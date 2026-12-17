@@ -9481,6 +9481,15 @@ GenTreeBfm* Compiler::gtNewBfxNode(var_types type, GenTree* base, unsigned offse
     result->gtFlags |= (base->gtFlags & GTF_ALL_EFFECT);
     return result;
 }
+
+GenTreeBfm* Compiler::gtNewBfmNode(
+    genTreeOps oper, var_types type, GenTree* base, GenTree* src, unsigned offset, unsigned width)
+{
+    assert((oper == GT_BFI) || (oper == GT_BFXIL));
+    GenTreeBfm* result = new (this, oper) GenTreeBfm(oper, type, base, src, offset, width);
+    result->gtFlags |= ((base->gtFlags | src->gtFlags) & GTF_ALL_EFFECT);
+    return result;
+}
 #endif
 
 GenTreeIntCon* Compiler::gtNewIconNode(ssize_t value, var_types type)

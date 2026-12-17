@@ -996,6 +996,21 @@ int LinearScan::BuildNode(GenTree* tree)
             break;
         }
 
+        case GT_BFI:
+        case GT_BFXIL:
+        {
+            GenTree* baseOp = tree->gtGetOp1();
+            GenTree* srcOp  = tree->gtGetOp2();
+            assert(!baseOp->isContained() && !srcOp->isContained());
+
+            tgtPrefUse = BuildUse(baseOp);
+            srcCount   = 1;
+            srcCount += BuildDelayFreeUses(srcOp, baseOp);
+            assert(dstCount == 1);
+            BuildDef(tree);
+            break;
+        }
+
         case GT_RETURNTRAP:
             // this just turns into a compare of its child with an int
             // + a conditional call

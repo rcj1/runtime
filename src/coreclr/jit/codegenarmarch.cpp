@@ -337,6 +337,11 @@ void CodeGen::genCodeForTreeNode(GenTree* treeNode)
         case GT_BFX:
             genCodeForBfx(treeNode->AsBfm());
             break;
+
+        case GT_BFI:
+        case GT_BFXIL:
+            genCodeForBfm(treeNode->AsBfm());
+            break;
 #endif // TARGET_ARM64
 
         case GT_JMP:

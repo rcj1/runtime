@@ -12942,6 +12942,268 @@ bool Lowering::TryLowerAndRshToBFX(GenTreeOp* tree, GenTree** next)
     *next = bfm->gtNext;
     return true;
 }
+
+//------------------------------------------------------------------------
+// TryLowerOrToBFM : Lower OR of masked base and shifted/extracted field to bfi / bfxil
+//
+// Arguments:
+//    tree - pointer to the GT_OR node
+//    next - [out] Next node to lower if this function returns true
+//
+// Return Value:
+//    false if no changes were made
+//
+bool Lowering::TryLowerOrToBFM(GenTreeOp* tree, GenTree** next)
+{
+    assert(tree->OperIs(GT_OR));
+
+    if (!m_compiler->opts.OptimizationEnabled())
+    {
+        return false;
+    }
+
+    var_types ty = genActualType(tree->TypeGet());
+    if (!varTypeIsIntegral(ty))
+    {
+        return false;
+    }
+
+    unsigned bitWidth = genTypeSize(ty) * BITS_PER_BYTE;
+    uint64_t fullMask = (bitWidth == 32) ? UINT32_MAX : UINT64_MAX;
+
+    GenTree* ops[2] = {tree->gtGetOp1(), tree->gtGetOp2()};
+
+    for (int i = 0; i < 2; i++)
+    {
+        GenTree* sideA = ops[i];
+        GenTree* sideB = ops[1 - i];
+
+        if (!sideA->OperIs(GT_AND) || sideA->isContained() || ((sideA->gtFlags & GTF_SET_FLAGS) != 0) ||
+            sideB->isContained() || ((sideB->gtFlags & GTF_SET_FLAGS) != 0))
+        {
+            continue;
+        }
+
+        GenTree* dst          = sideA->gtGetOp1();
+        GenTree* clearMaskCns = sideA->gtGetOp2();
+        if (dst->isContained() || dst->IsCnsIntOrI() || !varTypeIsIntegral(dst) || !clearMaskCns->IsIntegralConst())
+        {
+            continue;
+        }
+
+        uint64_t clearMask = static_cast<uint64_t>(clearMaskCns->AsIntConCommon()->IntegralValue()) & fullMask;
+        uint64_t fieldMask = (~clearMask) & fullMask;
+        if ((fieldMask == 0) || (fieldMask == fullMask))
+        {
+            continue;
+        }
+
+        unsigned lsb     = static_cast<unsigned>(BitOperations::TrailingZeroCount(fieldMask));
+        uint64_t shifted = fieldMask >> lsb;
+        if ((shifted & (shifted + 1)) != 0)
+        {
+            continue;
+        }
+
+        unsigned   width = static_cast<unsigned>(BitOperations::PopCount(shifted));
+        genTreeOps bfmOp = GT_NONE;
+        GenTree*   src   = nullptr;
+        unsigned   bfLsb = lsb;
+        GenTree*   dead[4] = {nullptr, nullptr, nullptr, nullptr};
+        int        numDead = 0;
+
+        if (lsb > 0)
+        {
+            // bfi patterns: inserting into bits [lsb + width - 1 : lsb]
+            if (sideB->OperIs(GT_LSH) && sideB->gtGetOp2()->IsIntegralConst())
+            {
+                unsigned s = static_cast<unsigned>(sideB->gtGetOp2()->AsIntConCommon()->IntegralValue()) & (bitWidth - 1);
+                if (s == lsb)
+                {
+                    GenTree* lshOp1 = sideB->gtGetOp1();
+                    if ((lsb + width) == bitWidth)
+                    {
+                        if (!lshOp1->isContained() && !lshOp1->IsCnsIntOrI() && varTypeIsIntegral(lshOp1))
+                        {
+                            bfmOp           = GT_BFI;
+                            src             = lshOp1;
+                            dead[numDead++] = sideB->gtGetOp2();
+                            dead[numDead++] = sideB;
+                        }
+                    }
+                    else if (lshOp1->OperIs(GT_AND) && !lshOp1->isContained() &&
+                             ((lshOp1->gtFlags & GTF_SET_FLAGS) == 0) && lshOp1->gtGetOp2()->IsIntegralConst())
+                    {
+                        uint64_t srcMask =
+                            static_cast<uint64_t>(lshOp1->gtGetOp2()->AsIntConCommon()->IntegralValue()) & fullMask;
+                        GenTree* inner = lshOp1->gtGetOp1();
+                        if ((srcMask == shifted) && !inner->isContained() && !inner->IsCnsIntOrI() &&
+                            varTypeIsIntegral(inner))
+                        {
+                            bfmOp           = GT_BFI;
+                            src             = inner;
+                            dead[numDead++] = lshOp1->gtGetOp2();
+                            dead[numDead++] = lshOp1;
+                            dead[numDead++] = sideB->gtGetOp2();
+                            dead[numDead++] = sideB;
+                        }
+                    }
+                }
+            }
+            else if (sideB->OperIs(GT_BFIZ) && sideB->gtGetOp1()->OperIs(GT_CAST) && sideB->gtGetOp2()->IsIntegralConst())
+            {
+                unsigned     s    = static_cast<unsigned>(sideB->gtGetOp2()->AsIntConCommon()->IntegralValue()) & (bitWidth - 1);
+                GenTreeCast* cast = sideB->gtGetOp1()->AsCast();
+                GenTree*     inner = cast->CastOp();
+                unsigned     srcBits = varTypeIsSmall(cast->CastToType())
+                                           ? genTypeSize(cast->CastToType()) * BITS_PER_BYTE
+                                           : genTypeSize(inner) * BITS_PER_BYTE;
+                bool         isUnsigned = cast->IsUnsigned() || varTypeIsUnsigned(cast->CastToType());
+
+                if ((s == lsb) && isUnsigned && (srcBits == width) && !inner->isContained() && !inner->IsCnsIntOrI() &&
+                    varTypeIsIntegral(inner))
+                {
+                    bfmOp           = GT_BFI;
+                    src             = inner;
+                    dead[numDead++] = cast;
+                    dead[numDead++] = sideB->gtGetOp2();
+                    dead[numDead++] = sideB;
+                }
+            }
+            else if (sideB->OperIs(GT_AND) && sideB->gtGetOp1()->OperIs(GT_LSH) && sideB->gtGetOp2()->IsIntegralConst())
+            {
+                uint64_t andMask = static_cast<uint64_t>(sideB->gtGetOp2()->AsIntConCommon()->IntegralValue()) & fullMask;
+                GenTree* lsh     = sideB->gtGetOp1();
+                if ((andMask == fieldMask) && !lsh->isContained() && ((lsh->gtFlags & GTF_SET_FLAGS) == 0) &&
+                    lsh->gtGetOp2()->IsIntegralConst())
+                {
+                    unsigned s = static_cast<unsigned>(lsh->gtGetOp2()->AsIntConCommon()->IntegralValue()) & (bitWidth - 1);
+                    GenTree* inner = lsh->gtGetOp1();
+                    if ((s == lsb) && !inner->isContained() && !inner->IsCnsIntOrI() && varTypeIsIntegral(inner))
+                    {
+                        bfmOp           = GT_BFI;
+                        src             = inner;
+                        dead[numDead++] = lsh->gtGetOp2();
+                        dead[numDead++] = lsh;
+                        dead[numDead++] = sideB->gtGetOp2();
+                        dead[numDead++] = sideB;
+                    }
+                }
+            }
+        }
+        else
+        {
+            // bfxil patterns: inserting into low `width` bits [width - 1 : 0]
+            if (sideB->OperIs(GT_BFX))
+            {
+                GenTreeBfm* bfx   = sideB->AsBfm();
+                GenTree*    inner = bfx->gtGetOp1();
+                if ((bfx->GetWidth() == width) && ((bfx->GetOffset() + width) <= bitWidth) && !inner->isContained() &&
+                    !inner->IsCnsIntOrI() && (emitActualTypeSize(inner) == emitActualTypeSize(tree)))
+                {
+                    bfmOp           = GT_BFXIL;
+                    src             = inner;
+                    bfLsb           = bfx->GetOffset();
+                    dead[numDead++] = sideB;
+                }
+            }
+            else if (sideB->OperIs(GT_AND) && sideB->gtGetOp2()->IsIntegralConst())
+            {
+                uint64_t andMask = static_cast<uint64_t>(sideB->gtGetOp2()->AsIntConCommon()->IntegralValue()) & fullMask;
+                if (andMask == fieldMask)
+                {
+                    GenTree* op1 = sideB->gtGetOp1();
+                    if (op1->OperIs(GT_RSH, GT_RSZ) && !op1->isContained() && ((op1->gtFlags & GTF_SET_FLAGS) == 0) &&
+                        op1->gtGetOp2()->IsIntegralConst())
+                    {
+                        unsigned s =
+                            static_cast<unsigned>(op1->gtGetOp2()->AsIntConCommon()->IntegralValue()) & (bitWidth - 1);
+                        GenTree* inner = op1->gtGetOp1();
+                        if (((s + width) <= bitWidth) && !inner->isContained() && !inner->IsCnsIntOrI() &&
+                            varTypeIsIntegral(inner))
+                        {
+                            bfmOp           = GT_BFXIL;
+                            src             = inner;
+                            bfLsb           = s;
+                            dead[numDead++] = op1->gtGetOp2();
+                            dead[numDead++] = op1;
+                            dead[numDead++] = sideB->gtGetOp2();
+                            dead[numDead++] = sideB;
+                        }
+                    }
+                    else if (!op1->isContained() && !op1->IsCnsIntOrI() && varTypeIsIntegral(op1))
+                    {
+                        bfmOp           = GT_BFXIL;
+                        src             = op1;
+                        bfLsb           = 0;
+                        dead[numDead++] = sideB->gtGetOp2();
+                        dead[numDead++] = sideB;
+                    }
+                }
+            }
+            else if (sideB->OperIs(GT_RSZ) && sideB->gtGetOp2()->IsIntegralConst())
+            {
+                unsigned s     = static_cast<unsigned>(sideB->gtGetOp2()->AsIntConCommon()->IntegralValue()) & (bitWidth - 1);
+                GenTree* inner = sideB->gtGetOp1();
+                if ((s == (bitWidth - width)) && !inner->isContained() && !inner->IsCnsIntOrI() &&
+                    varTypeIsIntegral(inner))
+                {
+                    bfmOp           = GT_BFXIL;
+                    src             = inner;
+                    bfLsb           = s;
+                    dead[numDead++] = sideB->gtGetOp2();
+                    dead[numDead++] = sideB;
+                }
+            }
+            else if (sideB->OperIs(GT_CAST) && !sideB->gtOverflow())
+            {
+                GenTreeCast* cast    = sideB->AsCast();
+                GenTree*     inner   = cast->CastOp();
+                var_types    castTo  = cast->CastToType();
+                unsigned     castW   = (castTo == TYP_UBYTE) ? 8 : (castTo == TYP_USHORT) ? 16 : ((castTo == TYP_UINT) ? 32 : 0);
+                if ((castW == width) && !inner->isContained() && !inner->IsCnsIntOrI() &&
+                    inner->TypeIs(TYP_INT, TYP_LONG))
+                {
+                    bfmOp           = GT_BFXIL;
+                    src             = inner;
+                    bfLsb           = 0;
+                    dead[numDead++] = sideB;
+                }
+            }
+        }
+
+        if (bfmOp != GT_NONE)
+        {
+            src->ClearRegOptional();
+            GenTreeBfm* bfm = m_compiler->gtNewBfmNode(bfmOp, ty, dst, src, bfLsb, width);
+
+            BlockRange().InsertBefore(tree, bfm);
+
+            LIR::Use use;
+            if (BlockRange().TryGetUse(tree, &use))
+            {
+                use.ReplaceWith(bfm);
+            }
+            else
+            {
+                bfm->SetUnusedValue();
+            }
+
+            BlockRange().Remove(clearMaskCns);
+            BlockRange().Remove(sideA);
+            for (int d = 0; d < numDead; d++)
+            {
+                BlockRange().Remove(dead[d]);
+            }
+            BlockRange().Remove(tree);
+
+            *next = bfm->gtNext;
+            return true;
+        }
+    }
+
+    return false;
+}
 #endif
 
 //------------------------------------------------------------------------

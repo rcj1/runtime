@@ -675,6 +675,13 @@ GenTree* Lowering::LowerBinaryArithmetic(GenTreeOp* binOp)
                     return next;
                 }
             }
+            else if (binOp->OperIs(GT_OR))
+            {
+                if (TryLowerOrToBFM(binOp, &next))
+                {
+                    return next;
+                }
+            }
         }
 
         if (binOp->OperIs(GT_SUB))

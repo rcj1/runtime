@@ -232,6 +232,8 @@ GTNODE(XOR_NOT          , GenTreeOp          ,0,0,GTK_BINOP|DBK_NOTHIR)
 #ifdef TARGET_ARM64
 GTNODE(BFIZ             , GenTreeOp          ,0,0,GTK_BINOP|DBK_NOTHIR) // Bitfield Insert in Zero.
 GTNODE(BFX              , GenTreeBfm         ,0,0,GTK_UNOP|GTK_EXOP|DBK_NOTHIR) // Bitfield Extract.
+GTNODE(BFI              , GenTreeBfm         ,0,0,GTK_BINOP|GTK_EXOP|DBK_NOTHIR) // Bitfield Insert.
+GTNODE(BFXIL            , GenTreeBfm         ,0,0,GTK_BINOP|GTK_EXOP|DBK_NOTHIR) // Bitfield Extract and Insert Low.
 #endif
 
 //-----------------------------------------------------------------------------

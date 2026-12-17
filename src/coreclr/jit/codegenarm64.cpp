@@ -5438,6 +5438,48 @@ void CodeGen::genCodeForBfx(GenTreeBfm* tree)
 }
 
 //------------------------------------------------------------------------
+// genCodeForBfm: Generates the code sequence for a GenTree node that
+// represents a bitfield insert (bfi / bfxil).
+//
+// Arguments:
+//    tree - the bitfield insert node.
+//
+void CodeGen::genCodeForBfm(GenTreeBfm* tree)
+{
+    assert(tree->OperIs(GT_BFI, GT_BFXIL));
+
+    emitAttr       size     = emitActualTypeSize(tree);
+    GenTree*       base     = tree->gtGetOp1();
+    GenTree*       src      = tree->gtGetOp2();
+    const unsigned bitWidth = emitter::getBitWidth(size);
+    const unsigned lsb      = tree->GetOffset();
+    const unsigned width    = tree->GetWidth();
+
+    assert((bitWidth == 32) || (bitWidth == 64));
+    assert(lsb < bitWidth);
+    assert(width > 0);
+    assert((lsb + width) <= bitWidth);
+
+    genConsumeRegs(base);
+    genConsumeRegs(src);
+
+    regNumber targetReg = tree->GetRegNum();
+    regNumber baseReg   = base->GetRegNum();
+    regNumber srcReg    = src->GetRegNum();
+
+    if (targetReg != baseReg)
+    {
+        assert(targetReg != srcReg);
+        GetEmitter()->emitIns_Mov(INS_mov, size, targetReg, baseReg, /* canSkip */ false);
+    }
+
+    instruction ins = tree->OperIs(GT_BFI) ? INS_bfi : INS_bfxil;
+    GetEmitter()->emitIns_R_R_I_I(ins, size, targetReg, srcReg, (int)lsb, (int)width);
+
+    genProduceReg(tree);
+}
+
+//------------------------------------------------------------------------
 // JumpKindToInsCond: Convert a Jump Kind to a condition.
 //
 // Arguments:

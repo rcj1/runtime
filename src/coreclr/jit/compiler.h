@@ -3355,6 +3355,8 @@ public:
 
 #if defined(TARGET_ARM64)
     GenTreeBfm* gtNewBfxNode(var_types type, GenTree* base, unsigned offset, unsigned width);
+    GenTreeBfm* gtNewBfmNode(
+        genTreeOps oper, var_types type, GenTree* base, GenTree* src, unsigned offset, unsigned width);
 #endif
 
     GenTree* gtNewLargeOperNode(genTreeOps oper,

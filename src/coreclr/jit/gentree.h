@@ -6123,8 +6123,8 @@ struct GenTreeBfm : public GenTreeOp
         , gtOffset(offset)
         , gtWidth(width)
     {
-        assert(oper == GT_BFX);
-        assert(src == nullptr);
+        assert((oper == GT_BFX) || (oper == GT_BFI) || (oper == GT_BFXIL));
+        assert((oper == GT_BFX) == (src == nullptr));
     }
 
     unsigned GetOffset() const
