@@ -7907,13 +7907,16 @@ bool Lowering::TryCreateAddrMode(GenTree* addr, bool isContainable, GenTree* par
 
     if (index != nullptr)
     {
-        if (index->OperIs(GT_CAST) && (scale == 1) && (offset == 0) && varTypeIsByte(targetType))
+        if (index->OperIs(GT_CAST) && (scale == 1) && (offset == 0) && (targetType != TYP_UNDEF) &&
+            !varTypeIsStruct(targetType) && !varTypeUsesMaskReg(targetType))
         {
-            if (IsInvariantInRange(index, parent))
+            GenTreeCast* cast = index->AsCast();
+            if (!cast->gtOverflow() && cast->CastOp()->TypeIs(TYP_INT) && cast->TypeIs(TYP_LONG) &&
+                IsInvariantInRange(index, parent))
             {
                 // Check containment safety against the parent node - this will ensure that LEA with the contained
                 // index will itself always be contained. We do not support uncontained LEAs with contained indices.
-                index->AsCast()->CastOp()->ClearContained(); // Uncontain any memory operands.
+                cast->CastOp()->ClearContained(); // Uncontain any memory operands.
                 MakeSrcContained(addrMode, index);
             }
         }
